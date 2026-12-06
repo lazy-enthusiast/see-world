@@ -688,6 +688,24 @@ function generateDayMeta() {
   return days;
 }
 
+/** Today's YYYY-MM-DD in trip timezone (DESTINATION). */
+function getTripTodayDateStr() {
+  const tz = (typeof DESTINATION !== 'undefined' && DESTINATION.timezone) || 'UTC';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+}
+
+/** Default day chip: trip-today if in range, else day1. */
+function getDefaultDayKey() {
+  const todayStr = getTripTodayDateStr();
+  const match = Object.keys(dayMeta).find(k => dayMeta[k].date === todayStr);
+  return match || 'day1';
+}
+
 // 3. 🚀 初始化變數
 applyTheme();
 const dayMeta = generateDayMeta();
@@ -707,7 +725,7 @@ function init() {
   document.getElementById('lbl-curr-base').innerText = DESTINATION.baseCurrency;
 
   renderDateSelector();
-  selectDay('day1');
+  selectDay(getDefaultDayKey());
   switchMainPage('itinerary', document.querySelector('.nav-item.active'));
   fetchRates();
 
@@ -958,7 +976,7 @@ async function fetchWeather() {
   let url = ""; let isArchive = false;
   const tz = encodeURIComponent(loc.timezone);
   if (diffDays >= -1 && diffDays <= 15) {
-    url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max&hourly=temperature_2m,weathercode,precipitation_probability,relative_humidity_2m&timezone=${tz}&forecast_days=16`;
+    url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max&hourly=temperature_2m,weathercode,precipitation_probability,relative_humidity_2m&timezone=${tz}&past_days=1&forecast_days=16`;
   } else {
     isArchive = true;
     const pastYear = targetDate.getFullYear() - 1;
