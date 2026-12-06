@@ -666,26 +666,87 @@ function applyTheme() {
 }
 
 // 2. 🗓️ 產生每天的日期（從 CONFIG.startDate + duration 展開）
+function parseYmdLocal(ymd) {
+  const [y, m, d] = String(ymd).split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function formatYmdLocal(date) {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/** Calendar YYYY-MM-DD in a given IANA timezone. */
+function formatDateInTimezone(date, timeZone) {
+  const tz = timeZone || 'UTC';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(date);
+}
+
+/** Whole calendar days from fromYmd to toYmd (YYYY-MM-DD). */
+function diffCalendarDays(fromYmd, toYmd) {
+  const from = parseYmdLocal(fromYmd);
+  const to = parseYmdLocal(toYmd);
+  return Math.round((to - from) / (1000 * 60 * 60 * 24));
+}
+
 function generateDayMeta() {
   const days = {};
-  const baseDate = new Date(CONFIG.startDate);
+  const baseDate = parseYmdLocal(CONFIG.startDate);
   const duration = CONFIG.duration || 5;
   const weekDays = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
   for (let i = 0; i < duration; i++) {
     const d = new Date(baseDate);
     d.setDate(baseDate.getDate() + i);
     const dayKey = `day${i + 1}`;
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
+    const dateStr = formatYmdLocal(d);
     days[dayKey] = {
       dayNum: i + 1,
-      date: `${yyyy}-${mm}-${dd}`,
-      display: dd,
+      date: dateStr,
+      display: dateStr.slice(8, 10),
       weekday: weekDays[d.getDay()]
     };
   }
   return days;
+}
+
+/** Today's YYYY-MM-DD in trip/ship timezone. */
+function getTripTodayDateStr() {
+  const tz = (CONFIG.ui && CONFIG.ui.shipTimezone)
+    || (typeof DESTINATION !== 'undefined' && DESTINATION.timezone)
+    || 'UTC';
+  return formatDateInTimezone(new Date(), tz);
+}
+
+/**
+ * Default day chip: today if inside the trip range;
+ * day1 if before the trip; last day if after.
+ */
+function getDefaultDayKey() {
+  const todayStr = getTripTodayDateStr();
+  const keys = Object.keys(dayMeta);
+  const match = keys.find(k => dayMeta[k].date === todayStr);
+  if (match) return match;
+  const lastKey = keys[keys.length - 1] || 'day1';
+  if (todayStr > dayMeta[lastKey].date) return lastKey;
+  return 'day1';
+}
+
+/** Open-Meteo live window: yesterday..today+15 (past_days=1, forecast_days=16). */
+const WEATHER_FORECAST_PAST_DAYS = 1;
+const WEATHER_FORECAST_DAYS = 16;
+
+function isWithinLiveForecastWindow(targetDateStr, timeZone) {
+  const todayStr = formatDateInTimezone(new Date(), timeZone);
+  const diffDays = diffCalendarDays(todayStr, targetDateStr);
+  return diffDays >= -WEATHER_FORECAST_PAST_DAYS
+    && diffDays <= (WEATHER_FORECAST_DAYS - 1);
 }
 
 // 3. 🚀 初始化變數
@@ -697,6 +758,7 @@ let currentEventData = null;
 let exchangeRate = 0.053;
 let weatherCache = null;
 let weatherCacheCityId = null;
+let weatherCacheTargetDate = null;
 let shopState = {};
 
 // 4. 啟動程式
@@ -707,10 +769,9 @@ function init() {
   document.getElementById('lbl-curr-base').innerText = DESTINATION.baseCurrency;
 
   renderDateSelector();
-  selectDay('day1');
+  selectDay(getDefaultDayKey());
   switchMainPage('itinerary', document.querySelector('.nav-item.active'));
   fetchRates();
-
   if (localStorage.getItem('shopState')) shopState = JSON.parse(localStorage.getItem('shopState'));
 
   renderInfoPage();
@@ -950,19 +1011,18 @@ async function fetchWeather() {
   const loc = getWeatherLocation();
   const lat = loc.lat, lon = loc.lon;
   const targetDateStr = dayMeta[currentDay].date;
+  const locTz = loc.timezone || 'UTC';
 
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const targetDate = new Date(targetDateStr); targetDate.setHours(0, 0, 0, 0);
-  const diffDays = Math.round((targetDate - today) / (1000 * 60 * 60 * 24));
+  // Archive only outside the live Open-Meteo forecast window (loc timezone).
+  const isArchive = !isWithinLiveForecastWindow(targetDateStr, locTz);
 
-  let url = ""; let isArchive = false;
-  const tz = encodeURIComponent(loc.timezone);
-  if (diffDays >= -1 && diffDays <= 15) {
-    url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max&hourly=temperature_2m,weathercode,precipitation_probability,relative_humidity_2m&timezone=${tz}&forecast_days=16`;
+  let url = "";
+  const tz = encodeURIComponent(locTz);
+  if (!isArchive) {
+    url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max&hourly=temperature_2m,weathercode,precipitation_probability,relative_humidity_2m&timezone=${tz}&past_days=${WEATHER_FORECAST_PAST_DAYS}&forecast_days=${WEATHER_FORECAST_DAYS}`;
   } else {
-    isArchive = true;
-    const pastYear = targetDate.getFullYear() - 1;
-    const pastDateStr = targetDateStr.replace(/^\d{4}/, pastYear);
+    const pastYear = Number(targetDateStr.slice(0, 4)) - 1;
+    const pastDateStr = targetDateStr.replace(/^\d{4}/, String(pastYear));
     url = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}&start_date=${pastDateStr}&end_date=${pastDateStr}&daily=weathercode,temperature_2m_max,temperature_2m_min,sunrise,sunset&hourly=temperature_2m,weathercode,relative_humidity_2m&timezone=${tz}`;
   }
   try {
@@ -975,6 +1035,7 @@ async function fetchWeather() {
     }
     weatherCache = data; weatherCache.isArchive = isArchive; weatherCache.locationName = loc.name;
     weatherCacheCityId = loc.id;
+    weatherCacheTargetDate = targetDateStr;
     localStorage.setItem('weatherLastFetch', new Date().getTime());
     localStorage.setItem('weatherLastCityId', loc.id);
     if (document.getElementById('page-weather').classList.contains('active')) renderWeatherModule();
@@ -1052,9 +1113,17 @@ function switchMainPage(pageId, navEl) {
     const now = new Date().getTime();
     const lastFetch = localStorage.getItem('weatherLastFetch');
     const loc = getWeatherLocation();
+    const targetDateStr = dayMeta[currentDay] && dayMeta[currentDay].date;
+    const wantArchive = !isWithinLiveForecastWindow(targetDateStr, loc.timezone || 'UTC');
     const cityChanged = weatherCacheCityId !== loc.id
       || localStorage.getItem('weatherLastCityId') !== loc.id;
-    if (!weatherCache || !lastFetch || cityChanged || (now - lastFetch > 3600000)) fetchWeather();
+    const modeOrDayStale = !weatherCache
+      || weatherCache.isArchive !== wantArchive
+      || (weatherCache.isArchive
+        ? weatherCacheTargetDate !== targetDateStr
+        : !(weatherCache.daily && weatherCache.daily.time
+          && weatherCache.daily.time.indexOf(targetDateStr) !== -1));
+    if (!weatherCache || !lastFetch || cityChanged || modeOrDayStale || (now - lastFetch > 3600000)) fetchWeather();
     else renderWeatherModule();
   }
   if (pageId === 'inspiration') renderInspirationPage();
